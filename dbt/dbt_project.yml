@@ -1,0 +1,17 @@
+name: pipeline_healer
+version: 1.0.0
+config-version: 2
+
+profile: pipeline_healer
+
+model-paths: ["models"]
+test-paths: ["tests"]
+
+models:
+  pipeline_healer:
+    staging:
+      +schema: staging
+      +materialized: view
+    marts:
+      +schema: analytics
+      +materialized: table

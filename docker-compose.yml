@@ -1,0 +1,175 @@
+# docker-compose.yml
+#
+# This file defines every service (container) in our project.
+# Run it with:  docker compose up -d
+# Stop it with: docker compose down
+#
+# Services we're running:
+#   postgres   — the database
+#   airflow-*  — the pipeline scheduler (3 parts: webserver, scheduler, init)
+#   grafana    — dashboards / charts
+#   prometheus — collects metrics that grafana displays
+
+x-airflow-common: &airflow-common
+  # All airflow services share this base config (YAML anchor — avoids repetition)
+  image: apache/airflow:2.9.1
+  env_file: .env
+  environment:
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/${POSTGRES_DB}
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
+    _PIP_ADDITIONAL_REQUIREMENTS: dbt-core dbt-postgres
+    PYTHONPATH: /opt/airflow
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags        # our DAG files
+    - ./airflow/logs:/opt/airflow/logs        # Airflow writes logs here
+    - ./airflow/plugins:/opt/airflow/plugins  # custom plugins (empty for now)
+    - ./agent:/opt/airflow/agent              # agent code accessible from DAGs
+    - ./dbt:/opt/airflow/dbt                  # dbt models accessible from DAGs
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+
+  # ─────────────────────────────────────────
+  # POSTGRES — our database
+  # ─────────────────────────────────────────
+  postgres:
+    image: postgres:15
+    env_file: .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5432:5432"   # you can connect from your laptop via port 5432
+    volumes:
+      - postgres_data:/var/lib/postgresql/data  # data survives container restarts
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER}"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+
+  # ─────────────────────────────────────────
+  # AIRFLOW INIT — runs once to set up the DB
+  # ─────────────────────────────────────────
+  airflow-init:
+    <<: *airflow-common
+    command: bash -c "airflow db migrate && airflow users create --username admin --password admin --firstname Admin --lastname User --role Admin --email admin@example.com"
+    restart: "no"   # run once then stop
+
+  # ─────────────────────────────────────────
+  # AIRFLOW WEBSERVER — the UI at localhost:8080
+  # ─────────────────────────────────────────
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "8080:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────
+  # AIRFLOW SCHEDULER — triggers DAGs on schedule
+  # ─────────────────────────────────────────
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────
+  # METRICS EXPORTER — exposes pipeline DB metrics to Prometheus
+  # ─────────────────────────────────────────
+  metrics-exporter:
+    image: python:3.11-slim
+    env_file: .env
+    working_dir: /app
+    command: >
+      bash -c "
+        pip install --no-cache-dir -r requirements.txt &&
+        python exporter.py
+      "
+    volumes:
+      - ./exporter:/app
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      EXPORTER_PORT: 8000
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────
+  # PROMETHEUS — collects metrics
+  # ─────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml
+    ports:
+      - "9090:9090"   # prometheus UI at localhost:9090
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────
+  # GRAFANA — visualizes metrics from Prometheus
+  # ─────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:10.4.2
+    env_file: .env
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GF_SECURITY_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD}
+    ports:
+      - "3000:3000"   # grafana UI at localhost:3000
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────
+  # STREAMLIT DEMO DASHBOARD
+  # ─────────────────────────────────────────
+  streamlit-dashboard:
+    image: python:3.11-slim
+    env_file: .env
+    working_dir: /app
+    command: >
+      bash -c "
+        pip install --no-cache-dir -r requirements.txt &&
+        streamlit run app.py --server.port 8501 --server.address 0.0.0.0
+      "
+    volumes:
+      - ./dashboard:/app
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "8501:8501"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:   # named volume — postgres data persists across restarts
+  grafana_data:    # named volume — grafana dashboards persist across restarts

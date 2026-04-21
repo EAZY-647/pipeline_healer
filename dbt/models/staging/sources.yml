@@ -1,0 +1,15 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: raw
+    tables:
+      - name: coingecko_prices
+        description: Raw CoinGecko price snapshots loaded by Airflow.
+        columns:
+          - name: coin_id
+            tests:
+              - not_null
+          - name: fetched_at
+            tests:
+              - not_null

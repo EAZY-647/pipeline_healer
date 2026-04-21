@@ -1,0 +1,13 @@
+version: 2
+
+models:
+  - name: fct_latest_coin_prices
+    description: One latest record per coin from staging snapshots.
+    columns:
+      - name: coin_id
+        tests:
+          - not_null
+          - unique
+      - name: current_price
+        tests:
+          - not_null
