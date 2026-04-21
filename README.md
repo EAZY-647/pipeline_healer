@@ -84,16 +84,6 @@ cp .env.example .env
 docker compose up -d
 ```
 
-First start takes around 3 minutes — Airflow installs dbt on startup.
-
-### URLs
-
-| Service | URL | Login |
-|---|---|---|
-| Airflow | http://localhost:8080 | admin / admin |
-| Grafana | http://localhost:3000 | admin / admin |
-| Prometheus | http://localhost:9090 | — |
-| Streamlit | http://localhost:8501 | — |
 
 ### Trigger the pipeline
 
